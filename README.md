@@ -48,3 +48,17 @@ python manage.py test
 
 The test suite runs against a throwaway local SQLite database (configured in
 `settings.py`), so it never touches your PostgreSQL data.
+
+## Deploy to Render + Neon
+
+Create a Render Web Service from this repository (or use `render.yaml`) with:
+
+- Build command: `bash build.sh`
+- Start command: `gunicorn gongfu_tea_scheduler.wsgi:application`
+- Health check path: `/health/`
+
+Set the Render environment variables listed in `.env.example`. In production,
+use `DEBUG=False`, HTTPS frontend origins, secure cookies with SameSite `None`,
+and the Neon pooler connection fields with SSL and channel binding set to
+`require`. Render's hostname is automatically accepted; add any custom API
+domain to `ALLOWED_HOSTS` without an `https://` prefix.

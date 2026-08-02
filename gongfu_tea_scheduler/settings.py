@@ -1,10 +1,12 @@
+import os
 import sys
 from pathlib import Path
-from decouple import config
+from decouple import Csv, config
 from datetime import timedelta
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+IS_TESTING = 'test' in sys.argv
 
 # Quick-start development settings - unsuitable for production
 # SECURITY WARNING: keep the secret key used in production secret!
@@ -13,14 +15,36 @@ SECRET_KEY = config('SECRET_KEY')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = config('DEBUG', default=False, cast=bool)
 
-ALLOWED_HOSTS = ['localhost', '127.0.0.1', '10.0.0.176', 'yourproductiondomain.com']  # Update with your production domain
+ALLOWED_HOSTS = config(
+    'ALLOWED_HOSTS',
+    default='localhost,127.0.0.1,10.0.0.176',
+    cast=Csv(),
+)
+
+# Render provides this automatically. Including it here prevents a first deploy
+# from failing before the final onrender.com hostname is known.
+RENDER_EXTERNAL_HOSTNAME = os.environ.get('RENDER_EXTERNAL_HOSTNAME')
+if RENDER_EXTERNAL_HOSTNAME and RENDER_EXTERNAL_HOSTNAME not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
+
+FRONTEND_URL = config('FRONTEND_URL', default='http://localhost:3000').rstrip('/')
 
 # CORS Configuration
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "https://yourproductiondomain.com",  # Restrict CORS to production domain
-]
+CORS_ALLOWED_ORIGINS = config(
+    'CORS_ALLOWED_ORIGINS',
+    default='http://localhost:3000,http://127.0.0.1:3000',
+    cast=Csv(),
+)
+if FRONTEND_URL not in CORS_ALLOWED_ORIGINS:
+    CORS_ALLOWED_ORIGINS.append(FRONTEND_URL)
+
+CSRF_TRUSTED_ORIGINS = config(
+    'CSRF_TRUSTED_ORIGINS',
+    default='http://localhost:3000,http://127.0.0.1:3000',
+    cast=Csv(),
+)
+if FRONTEND_URL not in CSRF_TRUSTED_ORIGINS:
+    CSRF_TRUSTED_ORIGINS.append(FRONTEND_URL)
 
 # In development, also accept the React dev server on any localhost port.
 if DEBUG:
@@ -49,8 +73,9 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
-    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
+    'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -71,6 +96,12 @@ REST_FRAMEWORK = {
 
 
 # Configuring the JWT settings
+AUTH_COOKIE_SECURE = config('AUTH_COOKIE_SECURE', default=not DEBUG, cast=bool)
+AUTH_COOKIE_SAMESITE = config(
+    'AUTH_COOKIE_SAMESITE',
+    default='Lax' if DEBUG else 'None',
+)
+
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=15),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=1),
@@ -78,19 +109,35 @@ SIMPLE_JWT = {
     'BLACKLIST_AFTER_ROTATION': True,
     'AUTH_HEADER_TYPES': ('Bearer',),
     'AUTH_COOKIE': 'access_token',  # Access token stored in the cookie
-    'AUTH_COOKIE_SECURE': False,  # Allow insecure cookies in development (HTTP)
+    'AUTH_COOKIE_SECURE': AUTH_COOKIE_SECURE,
     'AUTH_COOKIE_HTTP_ONLY': True,  # Protect against JavaScript access
     'AUTH_COOKIE_PATH': '/',
-    'AUTH_COOKIE_SAMESITE': 'Lax',  # Lax works well for local dev
+    'AUTH_COOKIE_SAMESITE': AUTH_COOKIE_SAMESITE,
 }
 
 
 # CSRF and Session settings
-CSRF_COOKIE_SECURE = not DEBUG  # Only send CSRF cookie over HTTPS in production
-SESSION_COOKIE_SECURE = not DEBUG  # Only send session cookie over HTTPS in production
+CSRF_COOKIE_SECURE = AUTH_COOKIE_SECURE
+SESSION_COOKIE_SECURE = AUTH_COOKIE_SECURE
 CSRF_COOKIE_HTTPONLY = False  # Allow JavaScript to access CSRF token
 SESSION_COOKIE_HTTPONLY = True  # Keep session cookie HTTP-only for security
-CSRF_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = AUTH_COOKIE_SAMESITE
+SESSION_COOKIE_SAMESITE = AUTH_COOKIE_SAMESITE
+
+# Render terminates TLS at its proxy and forwards the original protocol.
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', default=not DEBUG, cast=bool)
+if IS_TESTING:
+    SECURE_SSL_REDIRECT = False
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_HSTS_SECONDS = config(
+    'SECURE_HSTS_SECONDS',
+    default=0 if DEBUG else 31536000,
+    cast=int,
+)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = False
+SECURE_HSTS_PRELOAD = False
+X_FRAME_OPTIONS = 'DENY'
 
 
 ROOT_URLCONF = 'gongfu_tea_scheduler.urls'
@@ -123,14 +170,23 @@ DATABASES = {
         'PASSWORD': config('DB_PASSWORD'),
         'HOST': config('DB_HOST'),
         'PORT': config('DB_PORT', default='5432'),
+        'CONN_MAX_AGE': config('DB_CONN_MAX_AGE', default=60, cast=int),
         'OPTIONS': {
-            'sslmode': 'require' if not DEBUG else 'prefer', } # Use 'prefer' in development, 'require' in production
+            'sslmode': config(
+                'DB_SSLMODE',
+                default='prefer' if DEBUG else 'require',
+            ),
+            'channel_binding': config(
+                'DB_CHANNEL_BINDING',
+                default='prefer' if DEBUG else 'require',
+            ),
+        },
     }
 }
 
 # Use a local SQLite database for the test suite so tests never touch the
 # real PostgreSQL database (and don't require CREATEDB privileges).
-if 'test' in sys.argv:
+if IS_TESTING:
     DATABASES['default'] = {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'test_db.sqlite3',
@@ -162,6 +218,15 @@ USE_TZ = True
 
 # Static files (CSS, JavaScript, Images)
 STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
+    },
+}
 
 # Default primary key field type
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'

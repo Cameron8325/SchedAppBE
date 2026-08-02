@@ -52,13 +52,7 @@ def send_verification_email(user):
     token = email_verification_token.make_token(user)
     uid = urlsafe_base64_encode(force_bytes(user.pk))
     
-    # Determine the base URL based on the environment
-    if settings.DEBUG:
-        base_url = "http://localhost:3000"  # React frontend
-    else:
-        base_url = "https://yourproductiondomain.com"  # Replace with your production domain
-    
-    verification_link = f"{base_url}/verify-email/{uid}/{token}/"
+    verification_link = f"{settings.FRONTEND_URL}/verify-email/{uid}/{token}/"
 
     subject = "Verify your email address"
     message = f"Hi {user.username},\n\nPlease verify your email by clicking the link below:\n{verification_link}\n\nIf you did not sign up for this account, please ignore this email."
@@ -149,8 +143,9 @@ class CookieTokenRefreshView(TokenRefreshView):
         response = Response({'message': 'Token refreshed'}, status=status.HTTP_200_OK)
         cookie_kwargs = {
             'httponly': True,
-            'secure': not settings.DEBUG,
-            'samesite': 'Lax',
+            'secure': settings.AUTH_COOKIE_SECURE,
+            'samesite': settings.AUTH_COOKIE_SAMESITE,
+            'path': '/',
         }
         response.set_cookie('access_token', data['access'], **cookie_kwargs)
         if 'refresh' in data:  # present when ROTATE_REFRESH_TOKENS is enabled
@@ -186,15 +181,17 @@ def login_view(request):
             key='access_token',
             value=access_token,
             httponly=True,
-            secure=not settings.DEBUG,
-            samesite='Lax'
+            secure=settings.AUTH_COOKIE_SECURE,
+            samesite=settings.AUTH_COOKIE_SAMESITE,
+            path='/'
         )
         response.set_cookie(
             key='refresh_token',
             value=refresh_token,
             httponly=True,
-            secure=not settings.DEBUG,
-            samesite='Lax'
+            secure=settings.AUTH_COOKIE_SECURE,
+            samesite=settings.AUTH_COOKIE_SAMESITE,
+            path='/'
         )
 
         return response
@@ -267,7 +264,7 @@ def password_reset_request(request):
         if associated_users.exists():
             for user in associated_users:
                 subject = "Password Reset Requested"
-                reset_link = f"http://localhost:3000/reset/{urlsafe_base64_encode(force_bytes(user.pk))}/{default_token_generator.make_token(user)}"
+                reset_link = f"{settings.FRONTEND_URL}/reset/{urlsafe_base64_encode(force_bytes(user.pk))}/{default_token_generator.make_token(user)}"
 
                 email_content = f"Hi {user.username},\nClick the link below to reset your password:\n{reset_link}\nIf you did not request this, please ignore this email."
 
@@ -341,7 +338,7 @@ def account_deletion_request(request):
     token = default_token_generator.make_token(user)
 
     # Build deletion link
-    deletion_link = f"http://localhost:3000/users/delete-account-confirm/{uidb64}/{token}"
+    deletion_link = f"{settings.FRONTEND_URL}/users/delete-account-confirm/{uidb64}/{token}"
 
     # Send email
     subject = "Account Deletion Requested"
@@ -432,4 +429,3 @@ def update_user(request):
 
         except Exception as e:
             return Response({'error': 'Failed to update profile.', 'details': str(e)}, status=status.HTTP_400_BAD_REQUEST)
-      
