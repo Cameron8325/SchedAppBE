@@ -1,5 +1,9 @@
+import re
+
 from rest_framework import serializers
 from django.contrib.auth.models import User
+from django.contrib.auth.password_validation import validate_password as django_validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from .models import Profile
 from django.db import transaction
 
@@ -30,10 +34,21 @@ class RegisterSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("A user with this email already exists.")
         return value
 
+    def validate_phone_number(self, value):
+        digits = re.sub(r'\D', '', value)
+        if not 7 <= len(digits) <= 15:
+            raise serializers.ValidationError("Please enter a valid phone number.")
+        return digits
+
     def validate(self, data):
         # Ensure that the password and password_confirm match
         if data['password'] != data['password_confirm']:
             raise serializers.ValidationError("Passwords do not match")
+        # Apply Django's configured password validators (length, common passwords, ...)
+        try:
+            django_validate_password(data['password'])
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({'password': list(exc.messages)})
         return data
 
     @transaction.atomic

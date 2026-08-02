@@ -34,9 +34,6 @@ local_settings.py
 db.sqlite3
 db.sqlite3-journal
 
-# Secret settings file
-gongfu_tea_scheduler/settings.py
-
 # Django file uploads
 media/
 

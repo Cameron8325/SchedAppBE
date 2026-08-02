@@ -2,6 +2,7 @@ from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.exceptions import TokenError
 from django.contrib.auth.models import User
 from django.db.models import Q
 from django.core.mail import send_mail
@@ -36,9 +37,13 @@ class RegisterView(generics.CreateAPIView):
     permission_classes = [AllowAny]
 
     def perform_create(self, serializer):
-        with transaction.atomic():
-            user = serializer.save()
-            send_verification_email(user)  # Send verification email after registration
+        user = serializer.save()
+        try:
+            send_verification_email(user)
+        except Exception:
+            # Account creation must not fail because SMTP is down; the user can
+            # use "Resend verification email" from the login page.
+            pass
 
 def send_verification_email(user):
     """
@@ -121,15 +126,36 @@ def verify_email(request, uidb64, token):
 
 @method_decorator(csrf_exempt, name='dispatch')
 class CookieTokenRefreshView(TokenRefreshView):
+    """Refreshes the JWT pair using the HttpOnly refresh cookie.
+
+    The tokens live in HttpOnly cookies, so the new access (and rotated refresh)
+    token must be re-set as cookies here — returning them in the body would be
+    invisible to the frontend.
+    """
+
     def post(self, request, *args, **kwargs):
-        # Get the refresh token from the cookie if it's not in the request data
-        if 'refresh' not in request.data:
-            refresh_token = request.COOKIES.get('refresh_token')
-            if refresh_token:
-                request.data['refresh'] = refresh_token
-            else:
-                return Response({'error': 'No refresh token found'}, status=status.HTTP_400_BAD_REQUEST)
-        return super().post(request, *args, **kwargs)
+        refresh_token = request.data.get('refresh') or request.COOKIES.get('refresh_token')
+        if not refresh_token:
+            return Response({'error': 'No refresh token found'}, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer = self.get_serializer(data={'refresh': refresh_token})
+        try:
+            serializer.is_valid(raise_exception=True)
+        except TokenError:
+            return Response({'error': 'Invalid or expired refresh token'},
+                            status=status.HTTP_401_UNAUTHORIZED)
+
+        data = serializer.validated_data
+        response = Response({'message': 'Token refreshed'}, status=status.HTTP_200_OK)
+        cookie_kwargs = {
+            'httponly': True,
+            'secure': not settings.DEBUG,
+            'samesite': 'Lax',
+        }
+        response.set_cookie('access_token', data['access'], **cookie_kwargs)
+        if 'refresh' in data:  # present when ROTATE_REFRESH_TOKENS is enabled
+            response.set_cookie('refresh_token', data['refresh'], **cookie_kwargs)
+        return response
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -176,16 +202,22 @@ def login_view(request):
     return Response({'error': 'Invalid credentials'}, status=status.HTTP_401_UNAUTHORIZED)
 
 @api_view(['POST'])
-@permission_classes([permissions.IsAuthenticated])
+@permission_classes([AllowAny])
 def logout_view(request):
+    """Clears auth cookies and blacklists the refresh token.
+
+    AllowAny so a user with an expired access token can still log out cleanly.
+    """
+    refresh_token = request.COOKIES.get('refresh_token')
+    if refresh_token:
+        try:
+            RefreshToken(refresh_token).blacklist()
+        except TokenError:
+            pass  # Already expired/blacklisted — cookies still get cleared below.
+
     response = Response({'message': 'Logged out successfully'}, status=status.HTTP_200_OK)
-    
-    # Delete the access and refresh token cookies
     response.delete_cookie('access_token', path='/')
     response.delete_cookie('refresh_token', path='/')
-    
-    print("Logout: access_token and refresh_token cookies deleted")  # Debugging log
-    
     return response
 
 @api_view(['GET'])
@@ -352,6 +384,18 @@ def account_deletion_confirm(request, uidb64, token):
 def update_user(request):
     user = request.user
     data = request.data
+
+    # Uniqueness checks up front so the user gets a clear message instead of a 500.
+    new_username = data.get('username')
+    if new_username and new_username != user.username and \
+            User.objects.filter(username=new_username).exclude(pk=user.pk).exists():
+        return Response({'error': 'That username is already taken.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    new_email = data.get('email')
+    if new_email and new_email != user.email and \
+            User.objects.filter(email=new_email).exclude(pk=user.pk).exists():
+        return Response({'error': 'An account with that email already exists.'}, status=status.HTTP_400_BAD_REQUEST)
+
     with transaction.atomic():
         try:
             updated_fields = {}
