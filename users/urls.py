@@ -16,7 +16,8 @@ from .views import (
     account_deletion_confirm,
     verify_email,
     resend_verification_email,
-    update_user
+    session_status,
+    update_user,
 )
 
 urlpatterns = [
@@ -25,6 +26,7 @@ urlpatterns = [
     path('verify/<uidb64>/<token>/', verify_email, name='verify_email'),
     path('login/', login_view, name='login'),
     path('logout/', logout_view, name='logout'),
+    path('session-status/', session_status, name='session-status'),
     path('appointments/', user_appointments, name='user-appointments'),
     path('password-reset/', password_reset_request, name='password_reset_request'),
     path('reset/<uidb64>/<token>/', custom_password_reset_confirm, name='password_reset_confirm'),

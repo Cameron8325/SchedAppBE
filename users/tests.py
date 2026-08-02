@@ -130,3 +130,22 @@ class LoginTests(APITestCase):
     def test_logout_clears_cookies_without_auth(self):
         response = self.client.post('/api/users/logout/')
         self.assertEqual(response.status_code, 200)
+
+    def test_session_status_is_quiet_when_signed_out(self):
+        response = self.client.get('/api/users/session-status/')
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data['has_session'])
+
+    def test_session_status_detects_login_and_logout_clears_cookies(self):
+        self.user.profile.is_verified = True
+        self.user.profile.save()
+        self.login()
+
+        response = self.client.get('/api/users/session-status/')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data['has_session'])
+
+        logout_response = self.client.post('/api/users/logout/')
+        self.assertEqual(logout_response.status_code, 200)
+        self.assertEqual(logout_response.cookies['access_token']['max-age'], 0)
+        self.assertEqual(logout_response.cookies['refresh_token']['max-age'], 0)

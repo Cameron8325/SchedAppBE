@@ -1,6 +1,6 @@
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 from django.contrib.auth.models import User
@@ -214,9 +214,26 @@ def logout_view(request):
             pass  # Already expired/blacklisted — cookies still get cleared below.
 
     response = Response({'message': 'Logged out successfully'}, status=status.HTTP_200_OK)
-    response.delete_cookie('access_token', path='/')
-    response.delete_cookie('refresh_token', path='/')
+    response.delete_cookie(
+        'access_token', path='/', samesite=settings.AUTH_COOKIE_SAMESITE,
+    )
+    response.delete_cookie(
+        'refresh_token', path='/', samesite=settings.AUTH_COOKIE_SAMESITE,
+    )
     return response
+
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def session_status(request):
+    """Report whether auth cookies exist without turning anonymous state into a 401."""
+    return Response({
+        'has_session': bool(
+            request.COOKIES.get('access_token') or
+            request.COOKIES.get('refresh_token')
+        )
+    })
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
