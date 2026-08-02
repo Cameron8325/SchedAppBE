@@ -71,18 +71,21 @@ def resend_verification_email(request):
     """
     API view to resend verification email using the email or username from the request.
     """
-    identifier = request.data.get('email') or request.data.get('username')
+    identifier = (request.data.get('email') or request.data.get('username') or '').strip()
     
     if not identifier:
         return Response({'error': 'Email or username is required.'}, status=status.HTTP_400_BAD_REQUEST)
     
     try:
-        # Attempt to find the user by email first, then by username
-        try:
-            user = User.objects.get(email=identifier)
-        except User.DoesNotExist:
-            user = User.objects.get(username=identifier)
-        
+        user = User.objects.filter(
+            Q(email__iexact=identifier) | Q(username__iexact=identifier)
+        ).first()
+        if not user:
+            return Response(
+                {'message': 'If an account with that identifier exists, a verification email has been sent.'},
+                status=status.HTTP_200_OK,
+            )
+
         if user.profile.is_verified:
             return Response({'message': 'Your email is already verified.'}, status=status.HTTP_400_BAD_REQUEST)
         
@@ -90,11 +93,7 @@ def resend_verification_email(request):
         send_verification_email(user)
         return Response({'message': 'Verification email resent.'}, status=status.HTTP_200_OK)
     
-    except User.DoesNotExist:
-        # To prevent user enumeration, respond with a generic message
-        return Response({'message': 'If an account with that identifier exists, a verification email has been sent.'}, status=status.HTTP_200_OK)
-    except Exception as e:
-        # Log the exception (optional)
+    except Exception:
         return Response({'error': 'An error occurred while processing your request.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 @api_view(['GET'])
@@ -158,9 +157,11 @@ def login_view(request):
     """
     API view to handle user login.
     """
-    username_email = request.data.get('username_email')
+    username_email = (request.data.get('username_email') or '').strip()
     password = request.data.get('password')
-    user = User.objects.filter(Q(username=username_email) | Q(email=username_email)).first()
+    user = User.objects.filter(
+        Q(username__iexact=username_email) | Q(email__iexact=username_email)
+    ).first()
 
     if user and user.check_password(password):
         if not user.profile.is_verified:
@@ -258,9 +259,9 @@ def password_reset_request(request):
     """
     API view to handle password reset request. Sends a reset email.
     """
-    email = request.data.get('email')
+    email = (request.data.get('email') or '').strip()
     if email:
-        associated_users = User.objects.filter(email=email)
+        associated_users = User.objects.filter(email__iexact=email)
         if associated_users.exists():
             for user in associated_users:
                 subject = "Password Reset Requested"
@@ -384,13 +385,13 @@ def update_user(request):
 
     # Uniqueness checks up front so the user gets a clear message instead of a 500.
     new_username = data.get('username')
-    if new_username and new_username != user.username and \
-            User.objects.filter(username=new_username).exclude(pk=user.pk).exists():
+    if new_username and new_username.casefold() != user.username.casefold() and \
+            User.objects.filter(username__iexact=new_username).exclude(pk=user.pk).exists():
         return Response({'error': 'That username is already taken.'}, status=status.HTTP_400_BAD_REQUEST)
 
     new_email = data.get('email')
-    if new_email and new_email != user.email and \
-            User.objects.filter(email=new_email).exclude(pk=user.pk).exists():
+    if new_email and new_email.casefold() != user.email.casefold() and \
+            User.objects.filter(email__iexact=new_email).exclude(pk=user.pk).exists():
         return Response({'error': 'An account with that email already exists.'}, status=status.HTTP_400_BAD_REQUEST)
 
     with transaction.atomic():

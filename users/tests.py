@@ -47,6 +47,24 @@ class RegistrationTests(APITestCase):
         )
         self.assertEqual(response.status_code, 400)
 
+    def test_duplicate_email_rejected_case_insensitively(self):
+        self.client.post('/api/users/register/', self.payload(), format='json')
+        response = self.client.post(
+            '/api/users/register/',
+            self.payload(username='someoneelse', email='NEWUSER@EXAMPLE.COM'),
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_duplicate_username_rejected_case_insensitively(self):
+        self.client.post('/api/users/register/', self.payload(), format='json')
+        response = self.client.post(
+            '/api/users/register/',
+            self.payload(username='NEWUSER', email='someoneelse@example.com'),
+            format='json',
+        )
+        self.assertEqual(response.status_code, 400)
+
     def test_invalid_phone_rejected(self):
         response = self.client.post(
             '/api/users/register/', self.payload(phone_number='123'), format='json',
@@ -77,6 +95,22 @@ class LoginTests(APITestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('access_token', response.cookies)
         self.assertIn('refresh_token', response.cookies)
+
+    def test_verified_user_can_login_with_different_username_case(self):
+        self.user.profile.is_verified = True
+        self.user.profile.save()
+        response = self.client.post('/api/users/login/', {
+            'username_email': 'GUEST', 'password': 'str0ng-pass-123',
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
+
+    def test_verified_user_can_login_with_different_email_case(self):
+        self.user.profile.is_verified = True
+        self.user.profile.save()
+        response = self.client.post('/api/users/login/', {
+            'username_email': 'GUEST@EXAMPLE.COM', 'password': 'str0ng-pass-123',
+        }, format='json')
+        self.assertEqual(response.status_code, 200)
 
     def test_refresh_resets_cookies(self):
         self.user.profile.is_verified = True
