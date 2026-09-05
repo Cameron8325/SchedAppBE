@@ -2,6 +2,9 @@ from datetime import datetime, timedelta
 
 from django.contrib.auth.models import User
 from django.db.models import Q
+from django.db.models import F
+from django.db import transaction
+from users.models import Profile
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, IsAdminUser
@@ -11,6 +14,14 @@ from users.serializers import UserSerializer
 from scheduling.models import Appointment, AvailableDay
 from scheduling.serializers import AppointmentSerializer
 from scheduling import services
+
+
+def _locked_appointment(pk, **filters):
+    # Match reservation lock order: date first, then appointment. This also
+    # prevents two owner actions from locking different bookings on one date.
+    date = Appointment.objects.values_list('date', flat=True).get(pk=pk, **filters)
+    AvailableDay.objects.select_for_update().filter(date=date).first()
+    return Appointment.objects.select_for_update().get(pk=pk, **filters)
 
 
 @api_view(['POST'])
@@ -33,11 +44,15 @@ def update_tokens(request, user_id):
 
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
+@transaction.atomic
 def approve_appointment(request, pk):
     try:
-        appointment = Appointment.objects.get(pk=pk)
+        appointment = _locked_appointment(pk)
     except Appointment.DoesNotExist:
         return Response({'error': 'Appointment not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    if appointment.status in ('denied', 'to_completion'):
+        return Response({'error': 'A denied or completed appointment cannot be approved. Create a new request if needed.'}, status=status.HTTP_400_BAD_REQUEST)
 
     appointment.status = 'confirmed'
     appointment.reason = ''
@@ -55,11 +70,15 @@ def approve_appointment(request, pk):
 
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
+@transaction.atomic
 def deny_appointment(request, pk):
     try:
-        appointment = Appointment.objects.get(pk=pk)
+        appointment = _locked_appointment(pk)
     except Appointment.DoesNotExist:
         return Response({'error': 'Appointment not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    if appointment.status == 'to_completion':
+        return Response({'error': 'A completed appointment cannot be denied.'}, status=status.HTTP_400_BAD_REQUEST)
 
     # Keep the record (with status "denied") so it shows in Processed Requests;
     # denied appointments no longer occupy a spot for the day.
@@ -78,6 +97,7 @@ def deny_appointment(request, pk):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
+@transaction.atomic
 def flag_appointment(request, pk):
     reason = (request.data.get('reason') or '').strip()
     if not reason:
@@ -86,12 +106,15 @@ def flag_appointment(request, pk):
 
     try:
         if request.user.is_staff or request.user.is_superuser:
-            appointment = Appointment.objects.get(pk=pk)
+            appointment = _locked_appointment(pk)
         else:
             # Regular users can only flag their own appointments.
-            appointment = Appointment.objects.get(pk=pk, user=request.user)
+            appointment = _locked_appointment(pk, user=request.user)
     except Appointment.DoesNotExist:
         return Response({'error': 'Appointment not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    if appointment.status in ('denied', 'to_completion'):
+        return Response({'error': 'Only an active appointment can be flagged.'}, status=status.HTTP_400_BAD_REQUEST)
 
     appointment.status = 'flagged'
     appointment.reason = reason
@@ -108,9 +131,10 @@ def flag_appointment(request, pk):
 
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
+@transaction.atomic
 def mark_to_completion(request, pk):
     try:
-        appointment = Appointment.objects.get(pk=pk)
+        appointment = _locked_appointment(pk)
     except Appointment.DoesNotExist:
         return Response({'error': 'Appointment not found'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -119,13 +143,14 @@ def mark_to_completion(request, pk):
         serializer = AppointmentSerializer(appointment, context={'request': request})
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    if appointment.status == 'denied':
+        return Response({'error': 'A denied appointment cannot be marked completed.'}, status=status.HTTP_400_BAD_REQUEST)
+
     appointment.status = 'to_completion'
     appointment.save()
 
     if appointment.user:
-        profile = appointment.user.profile
-        profile.tokens += 1
-        profile.save()
+        Profile.objects.filter(user_id=appointment.user_id).update(tokens=F('tokens') + 1)
 
     services.notify(
         appointment,
@@ -204,12 +229,12 @@ def remove_available_days(request):
         return Response({'error': 'Start date must be before end date'},
                         status=status.HTTP_400_BAD_REQUEST)
 
-    # Days with active (pending/confirmed/flagged/completed) bookings must be
+    # Days with active (pending/confirmed/flagged) bookings must be
     # resolved first; silently deleting them would strand booked customers.
     booked_dates = sorted(set(
         Appointment.objects
         .filter(date__gte=start_date, date__lte=end_date)
-        .exclude(status='denied')
+        .filter(status__in=('pending', 'confirmed', 'flagged'))
         .values_list('date', flat=True)
     ))
     if booked_dates:

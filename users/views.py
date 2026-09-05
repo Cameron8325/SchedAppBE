@@ -9,6 +9,8 @@ from django.core.mail import send_mail
 from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
 from django.utils.encoding import force_bytes
 from django.contrib.auth.tokens import default_token_generator
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError
 from django.conf import settings
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404
@@ -36,14 +38,20 @@ class RegisterView(generics.CreateAPIView):
     serializer_class = RegisterSerializer
     permission_classes = [AllowAny]
 
+    def create(self, request, *args, **kwargs):
+        response = super().create(request, *args, **kwargs)
+        response.data['verification_email_sent'] = self.verification_email_sent
+        return response
+
     def perform_create(self, serializer):
         user = serializer.save()
+        self.verification_email_sent = True
         try:
             send_verification_email(user)
         except Exception:
             # Account creation must not fail because SMTP is down; the user can
             # use "Resend verification email" from the login page.
-            pass
+            self.verification_email_sent = False
 
 def send_verification_email(user):
     """
@@ -286,17 +294,17 @@ def password_reset_request(request):
 
                 email_content = f"Hi {user.username},\nClick the link below to reset your password:\n{reset_link}\nIf you did not request this, please ignore this email."
 
-                send_mail(
-                    subject,
-                    email_content,
-                    settings.EMAIL_HOST_USER,
-                    [user.email],
-                    fail_silently=False,
-                )
+                try:
+                    send_mail(subject, email_content, settings.EMAIL_HOST_USER, [user.email], fail_silently=False)
+                except Exception:
+                    return Response({'error': 'We could not send a password reset email. Please try again later.'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
             return Response({'message': 'Password reset email sent'}, status=status.HTTP_200_OK)
-        return Response({'error': 'User with this email not found'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'message': 'If an account uses that email, a reset link has been sent.'}, status=status.HTTP_200_OK)
     return Response({'error': 'Email is required'}, status=status.HTTP_400_BAD_REQUEST)
 
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
 def custom_password_reset_confirm(request, uidb64, token):
     """
     Custom view to confirm password reset from the link in the email.
@@ -317,6 +325,10 @@ def custom_password_reset_confirm(request, uidb64, token):
                 return JsonResponse({'error': 'Invalid JSON'}, status=400)
 
             if new_password and confirm_password and new_password == confirm_password:
+                try:
+                    validate_password(new_password, user)
+                except ValidationError as error:
+                    return JsonResponse({'error': ' '.join(error.messages)}, status=400)
                 user.set_password(new_password)
                 user.save()
 

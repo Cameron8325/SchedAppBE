@@ -2,6 +2,7 @@
 import logging
 
 from django.core.mail import send_mail
+from django.db import connection, transaction
 
 from .models import Appointment
 
@@ -37,6 +38,10 @@ def appointment_recipient(appointment):
 
 def notify(appointment, subject, message):
     """Send a notification email for an appointment without ever failing the request."""
+    if connection.in_atomic_block:
+        # Email must not hold reservation/status locks during a slow SMTP call.
+        transaction.on_commit(lambda: notify(appointment, subject, message))
+        return
     recipient = appointment_recipient(appointment)
     if not recipient:
         return

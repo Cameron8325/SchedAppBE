@@ -34,6 +34,10 @@ The API listens on `http://localhost:8000`. The React frontend
 - Walk-in appointments (no user account) can only be created by staff.
 - Denying an appointment keeps the record with status `denied`.
 - Marking an appointment completed awards the user one loyalty token, once.
+- Denied bookings cannot be reopened or completed; completed visits cannot be
+  reverted into an active booking. Start a new request when a guest rebooks.
+- Reservations lock their available date while checking capacity, so two guests
+  cannot both take the last seat.
 - Available days with active appointments cannot be removed until those
   appointments are denied or completed.
 - Appointment listings strip personal data (emails, phones, user objects) for
@@ -62,3 +66,10 @@ use `DEBUG=False`, HTTPS frontend origins, secure cookies with SameSite `None`,
 and the Neon pooler connection fields with SSL and channel binding set to
 `require`. Render's hostname is automatically accepted; add any custom API
 domain to `ALLOWED_HOSTS` without an `https://` prefix.
+
+Render Free blocks outbound SMTP ports 25, 465, and 587, including Gmail SMTP.
+Email verification and notifications require a compatible mail service or host;
+the free deployment is not email-ready with the SMTP settings alone. See
+https://render.com/docs/free. `EMAIL_TIMEOUT` defaults to 10 seconds to keep a
+failed mail connection from hanging a request indefinitely. Registration reports
+delivery failure without losing the new account; the user can resend verification.

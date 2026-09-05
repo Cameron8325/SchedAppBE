@@ -3,6 +3,7 @@ from datetime import datetime
 from django.core.validators import validate_email
 from django.core.exceptions import ValidationError
 from django.utils import timezone
+from django.db import transaction
 from rest_framework import generics, status, permissions
 from rest_framework.response import Response
 
@@ -27,6 +28,7 @@ class AppointmentListCreate(generics.ListCreateAPIView):
         context['request'] = self.request
         return context
 
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         date_str = request.data.get('date')
         if not date_str:
@@ -43,7 +45,8 @@ class AppointmentListCreate(generics.ListCreateAPIView):
                             status=status.HTTP_400_BAD_REQUEST)
 
         try:
-            available_day = AvailableDay.objects.get(date=parsed_date)
+            # Lock this date before checking the last seat or duplicate bookings.
+            available_day = AvailableDay.objects.select_for_update().get(date=parsed_date)
         except AvailableDay.DoesNotExist:
             return Response({'error': 'This day is not available for appointments'},
                             status=status.HTTP_400_BAD_REQUEST)

@@ -118,3 +118,37 @@ class AdminPanelTests(APITestCase):
 
         response = self.client.get('/api/admin-panel/search/')
         self.assertEqual(response.status_code, 400)
+
+    def test_denied_booking_cannot_reenter_the_live_calendar_or_earn_tokens(self):
+        """Real owner flow: Deny used to leave Flag and Complete active (2026-09-05)."""
+        root = f'/api/admin-panel/appointments/{self.appointment.pk}/'
+        self.client.post(root + 'deny/')
+        for action in ('approve/', 'flag/', 'to_completion/'):
+            with self.subTest(action=action):
+                response = self.client.post(root + action, {'reason': 'reschedule'}, format='json')
+                self.assertEqual(response.status_code, 400)
+                self.appointment.refresh_from_db()
+                self.assertEqual(self.appointment.status, 'denied')
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.tokens, 0)
+
+    def test_completed_booking_cannot_be_reopened_and_rewarded_twice(self):
+        root = f'/api/admin-panel/appointments/{self.appointment.pk}/'
+        self.client.post(root + 'approve/')
+        self.client.post(root + 'to_completion/')
+        for action in ('approve/', 'deny/', 'flag/'):
+            self.assertEqual(self.client.post(root + action, {'reason': 'retry'}, format='json').status_code, 400)
+        self.assertEqual(self.client.post(root + 'to_completion/').status_code, 200)
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.tokens, 1)
+
+    def test_removing_completed_day_preserves_visit_and_loyalty(self):
+        self.client.post(f'/api/admin-panel/appointments/{self.appointment.pk}/to_completion/')
+        date = self.tomorrow.isoformat()
+        response = self.client.delete(f'/api/admin-panel/remove-availability/?start_date={date}&end_date={date}')
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(AvailableDay.objects.filter(date=self.tomorrow).exists())
+        self.appointment.refresh_from_db()
+        self.assertEqual(self.appointment.status, 'to_completion')
+        self.user.profile.refresh_from_db()
+        self.assertEqual(self.user.profile.tokens, 1)
